@@ -34,6 +34,9 @@ go build -o bsky-retention
 
 # Build for Linux 64-bit
 GOOS=linux GOARCH=amd64 go build -o bsky-retention-linux-amd64
+
+# Build for ARM 64-bit
+GOOS=linux GOARCH=arm64 go build -o bsdk-retention-linux-arm64
 ```
 
 ## Setup
