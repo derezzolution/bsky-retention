@@ -239,7 +239,6 @@ If your terminal doesn't support clickable links, you'll just see plain text dat
 ## Safety Features
 
 - **Dry-run mode**: Preview deletions before committing
-- **Confirmation prompt**: Must confirm before actual deletion
 - **Only your posts**: Automatically filters out others' posts
 - **Rate limiting**: Respects API limits to avoid throttling
 - **Retry logic**: Handles transient errors gracefully
