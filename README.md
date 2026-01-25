@@ -21,6 +21,7 @@ A command-line tool to automatically delete old posts from your Bluesky account 
 ## Installation
 
 ### Building from source
+
 ```bash
 # Clone or download the repository
 cd bsky-retention
@@ -51,17 +52,20 @@ GOOS=linux GOARCH=arm64 go build -o bsdk-retention-linux-arm64
 ### 2. Create credentials file
 
 Create a text file (e.g., `credentials.txt`) with two lines:
+
 ```
 did:plc:your-did-here
 your-app-password-here
 ```
 
 To find your DID, visit:
+
 ```
 https://bsky.social/xrpc/com.atproto.identity.resolveHandle?handle=yourusername.bsky.social
 ```
 
 Or if you have a custom domain:
+
 ```
 https://bsky.social/xrpc/com.atproto.identity.resolveHandle?handle=yourdomain.com
 ```
@@ -71,11 +75,13 @@ https://bsky.social/xrpc/com.atproto.identity.resolveHandle?handle=yourdomain.co
 ## Usage
 
 ### Dry run (preview what would be deleted)
+
 ```bash
 ./bsky-retention -dry-run ./credentials.txt
 ```
 
 This shows what posts would be deleted without actually deleting them. Each line includes:
+
 - A clickable link to the post (in supported terminals)
 - The post date
 - A preview of the post text
@@ -91,11 +97,13 @@ You will **not** be prompted to confirm before deletion begins.
 ### Custom retention period
 
 Delete posts older than 180 days:
+
 ```bash
 ./bsky-retention -cutoff-days 180 ./credentials.txt
 ```
 
 Delete posts older than 30 days:
+
 ```bash
 ./bsky-retention -cutoff-days 30 ./credentials.txt
 ```
@@ -116,6 +124,73 @@ Delete posts older than 30 days:
 # 30 minute timeout for large deletions
 ./bsky-retention -timeout 30m ./credentials.txt
 ```
+
+## Running with Podman/Docker
+
+For isolated execution without installing the binary directly on your system:
+
+```bash
+podman run --rm \
+  --userns=keep-id \
+  -v /opt/bsky-retention:/opt/bsky-retention:ro \
+  --entrypoint /opt/bsky-retention/bsky-retention \
+  alpine:latest \
+  /opt/bsky-retention/credentials.txt
+```
+
+This mounts your credentials and binary from `/opt/bsky-retention` as read-only and runs the tool in an ephemeral Alpine
+container.
+
+## Automated Daily Deletion with systemd
+
+To run the retention policy automatically each day, create these systemd unit files:
+
+**`/etc/systemd/system/bsky-retention.service`**
+
+```ini
+[Unit]
+Description=Delete old Bluesky posts
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/podman run --rm \
+  --userns=keep-id \
+  -v /opt/bsky-retention:/opt/bsky-retention:ro \
+  --entrypoint /opt/bsky-retention/bsky-retention \
+  alpine:latest \
+  /opt/bsky-retention/credentials.txt
+
+[Install]
+WantedBy=multi-user.target
+```
+
+**`/etc/systemd/system/bsky-retention.timer`**
+
+```ini
+[Unit]
+Description=Delete old Bluesky posts daily
+
+[Timer]
+OnCalendar=*-*-* 00:03:00
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Enable and start the timer:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now bsky-retention.timer
+sudo systemctl status bsky-retention.timer
+```
+
+The timer will run daily at 00:03 (with up to 5 minutes of random delay). To customize the retention period or other
+options, add flags before the credentials path in the service file (e.g., `-cutoff-days 180`).
 
 ## Command-line Options
 
@@ -213,4 +288,3 @@ This tool is provided as-is for personal use. Use at your own risk.
 ## Credits
 
 Built using the [indigo](https://github.com/bluesky-social/indigo) Bluesky client library.
-
