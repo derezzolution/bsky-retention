@@ -282,7 +282,7 @@ GOOS=windows GOARCH=amd64 go build -o bsky-retention-windows-amd64.exe
 
 ## License
 
-This tool is provided as-is for personal use. Use at your own risk.
+This tool is provided as-is for personal use. Use at your own risk. MIT License.
 
 ## Credits
 
