@@ -14,16 +14,17 @@ import (
 	"github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/api/bsky"
 	"github.com/bluesky-social/indigo/xrpc"
+	"golang.org/x/term"
 	"golang.org/x/time/rate"
 )
 
 type Config struct {
-	DryRun     bool
-	Timeout    time.Duration
-	Handle     string
-	Pass       string
-	Cutoff     time.Time
-	QPS        float64
+	DryRun  bool
+	Timeout time.Duration
+	Handle  string
+	Pass    string
+	Cutoff  time.Time
+	QPS     float64
 }
 
 type Cleaner struct {
@@ -43,7 +44,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	
+
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
 	defer cancel()
 
@@ -80,14 +81,14 @@ func parseFlags() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	
+
 	return &Config{
-		DryRun:     *dryRun,
-		Timeout:    *timeout,
-		Handle:     handle,
-		Pass:       pass,
-		Cutoff:     time.Now().UTC().AddDate(0, 0, -*cutoffDays),
-		QPS:        *qps,
+		DryRun:  *dryRun,
+		Timeout: *timeout,
+		Handle:  handle,
+		Pass:    pass,
+		Cutoff:  time.Now().UTC().AddDate(0, 0, -*cutoffDays),
+		QPS:     *qps,
 	}, nil
 }
 
@@ -103,11 +104,11 @@ func readCredentials(path string) (string, string, error) {
 	handle := strings.TrimSpace(sc.Text())
 	sc.Scan()
 	pass := strings.TrimSpace(sc.Text())
-	
+
 	if handle == "" || pass == "" {
 		return "", "", fmt.Errorf("file must contain two non-empty lines: handle, then app-password")
 	}
-	
+
 	return handle, pass, nil
 }
 
@@ -142,7 +143,7 @@ func (c *Cleaner) Run(ctx context.Context) error {
 	cursor := ""
 	limit := int64(100)
 	filter := "posts_with_replies"
-	
+
 	for {
 		feed, err := bsky.FeedGetAuthorFeed(ctx, c.client, c.config.Handle, cursor, filter, false, limit)
 		if err != nil {
@@ -184,7 +185,7 @@ func (c *Cleaner) processFeed(ctx context.Context, items []*bsky.FeedDefs_FeedVi
 		}
 
 		// Only process posts from your own account
-		if !strings.Contains(item.Post.Uri, c.config.Handle) {
+		if !strings.Contains(item.Post.Uri, c.client.Auth.Did) {
 			c.stats.Skipped++
 			continue
 		}
@@ -223,12 +224,18 @@ func (c *Cleaner) deletePost(ctx context.Context, uri string, timestamp time.Tim
 		webURL = fmt.Sprintf("https://bsky.app/profile/%s/post/%s", did, rkey)
 	}
 
-	// Create clickable link using OSC 8 escape sequence
-	// Format: \033]8;;URL\033\\TEXT\033]8;;\033\\
-	clickableLink := fmt.Sprintf("\033]8;;%s\033\\[%s]\033]8;;\033\\", webURL, dateStr)
+	// Use clickable OSC 8 links when running interactively, plain text otherwise
+	// (journald and other non-TTY consumers can't render escape sequences)
+	isTerminal := term.IsTerminal(int(os.Stdout.Fd()))
+	var label string
+	if isTerminal {
+		label = fmt.Sprintf("\033]8;;%s\033\\[%s]\033]8;;\033\\", webURL, dateStr)
+	} else {
+		label = fmt.Sprintf("[%s] %s", dateStr, webURL)
+	}
 
 	if c.config.DryRun {
-		fmt.Printf("would delete %s %s\n", clickableLink, preview)
+		fmt.Printf("would delete %s %s\n", label, preview)
 		return nil
 	}
 
@@ -260,7 +267,7 @@ func (c *Cleaner) deletePost(ctx context.Context, uri string, timestamp time.Tim
 	)
 
 	if err == nil {
-		fmt.Printf("deleted %s %s\n", clickableLink, preview)
+		fmt.Printf("deleted %s %s\n", label, preview)
 	}
 
 	return err

@@ -1,10 +1,11 @@
 module bsky-retention
 
-go 1.25
+go 1.25.0
 
 require (
 	github.com/avast/retry-go/v4 v4.7.0
 	github.com/bluesky-social/indigo v0.0.0-20260122235001-7f2e6b43efbb
+	golang.org/x/term v0.43.0
 	golang.org/x/time v0.14.0
 )
 
@@ -52,7 +53,7 @@ require (
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.26.0 // indirect
 	golang.org/x/crypto v0.21.0 // indirect
-	golang.org/x/sys v0.22.0 // indirect
+	golang.org/x/sys v0.44.0 // indirect
 	golang.org/x/xerrors v0.0.0-20231012003039-104605ab7028 // indirect
 	lukechampine.com/blake3 v1.2.1 // indirect
 )
