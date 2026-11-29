@@ -5,6 +5,7 @@ A command-line tool to automatically delete old posts from your Bluesky account 
 ## Features
 
 - 🗑️ Delete posts older than a specified number of days (default: 90 days)
+- 🔁 Optionally delete old reposts too (`-delete-reposts`, off by default)
 - 🔍 Dry-run mode to preview what would be deleted
 - 🔗 Clickable terminal links to review posts before deletion
 - ⚡ Configurable rate limiting to respect API limits
@@ -37,7 +38,7 @@ go build -o bsky-retention
 GOOS=linux GOARCH=amd64 go build -o bsky-retention-linux-amd64
 
 # Build for ARM 64-bit
-GOOS=linux GOARCH=arm64 go build -o bsdk-retention-linux-arm64
+GOOS=linux GOARCH=arm64 go build -o bsky-retention-linux-arm64
 ```
 
 ## Setup
@@ -200,6 +201,7 @@ options, add flags before the credentials path in the service file (e.g., `-cuto
 | `-cutoff-days` | `90` | Delete posts older than this many days |
 | `-qps` | `10.0` | Queries per second rate limit |
 | `-timeout` | `10m` | Overall operation timeout (e.g., 10m, 1h, 30s) |
+| `-delete-reposts` | `false` | Also delete your reposts older than the cutoff. A repost's age is when **you** reposted, not the original post's date |
 
 ## Examples
 
@@ -212,6 +214,9 @@ options, add flags before the credentials path in the service file (e.g., `-cuto
 
 # Delete with extended timeout for large accounts
 ./bsky-retention -timeout 1h ./credentials.txt
+
+# Preview deleting old posts AND old reposts
+./bsky-retention -dry-run -delete-reposts ./credentials.txt
 ```
 
 ## How it works
@@ -221,7 +226,23 @@ options, add flags before the credentials path in the service file (e.g., `-cuto
 3. Filters to only your own posts (skips others' posts in your feed)
 4. Identifies posts older than the cutoff date
 5. Deletes old posts with retry logic and rate limiting
-6. Provides summary of deleted and skipped posts
+6. With `-delete-reposts`: lists the repost records in your repo and deletes those you made before the cutoff
+7. Provides summary of deleted and skipped posts (plus reposts, when enabled)
+
+### What gets deleted
+
+| Kind | Deleted? |
+|------|----------|
+| Your posts | ✅ When older than the cutoff |
+| Your replies | ✅ When older than the cutoff |
+| Your quote posts | ✅ When older than the cutoff (a quote post is an ordinary post that embeds another) |
+| Your reposts | **Only with `-delete-reposts`**, aged by when you reposted |
+| Likes, follows, blocks, lists | ❌ Never touched |
+
+Reposts are read from your own repo (`com.atproto.repo.listRecords` on `app.bsky.feed.repost`), not from the author
+feed: in the feed a repost carries the *original* post and its date, and reposts of deleted posts may not appear there at
+all. Repost entries in the feed are always skipped, so reposting your own post never deletes the original early; the
+original is judged by its own date.
 
 ## Supported Terminals with Clickable Links
 

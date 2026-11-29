@@ -19,12 +19,13 @@ import (
 )
 
 type Config struct {
-	DryRun  bool
-	Timeout time.Duration
-	Handle  string
-	Pass    string
-	Cutoff  time.Time
-	QPS     float64
+	DryRun        bool
+	Timeout       time.Duration
+	Handle        string
+	Pass          string
+	Cutoff        time.Time
+	QPS           float64
+	DeleteReposts bool
 }
 
 type Cleaner struct {
@@ -35,9 +36,16 @@ type Cleaner struct {
 }
 
 type Stats struct {
-	Deleted int
-	Skipped int
+	Deleted        int
+	Skipped        int
+	RepostsDeleted int
+	RepostsSkipped int
 }
+
+const (
+	postCollection   = "app.bsky.feed.post"
+	repostCollection = "app.bsky.feed.repost"
+)
 
 func main() {
 	cfg, err := parseFlags()
@@ -64,6 +72,9 @@ func main() {
 	}
 
 	fmt.Printf("\nDeleted: %d, Skipped: %d\n", cleaner.stats.Deleted, cleaner.stats.Skipped)
+	if cfg.DeleteReposts {
+		fmt.Printf("Reposts deleted: %d, Reposts skipped: %d\n", cleaner.stats.RepostsDeleted, cleaner.stats.RepostsSkipped)
+	}
 }
 
 func parseFlags() (*Config, error) {
@@ -71,6 +82,7 @@ func parseFlags() (*Config, error) {
 	timeout := flag.Duration("timeout", 10*time.Minute, "overall operation timeout")
 	cutoffDays := flag.Int("cutoff-days", 90, "delete posts older than this many days")
 	qps := flag.Float64("qps", 10.0, "queries per second rate limit")
+	deleteReposts := flag.Bool("delete-reposts", false, "also delete your reposts older than the cutoff (age = when you reposted)")
 	flag.Parse()
 
 	if flag.NArg() != 1 {
@@ -83,12 +95,13 @@ func parseFlags() (*Config, error) {
 	}
 
 	return &Config{
-		DryRun:  *dryRun,
-		Timeout: *timeout,
-		Handle:  handle,
-		Pass:    pass,
-		Cutoff:  time.Now().UTC().AddDate(0, 0, -*cutoffDays),
-		QPS:     *qps,
+		DryRun:        *dryRun,
+		Timeout:       *timeout,
+		Handle:        handle,
+		Pass:          pass,
+		Cutoff:        time.Now().UTC().AddDate(0, 0, -*cutoffDays),
+		QPS:           *qps,
+		DeleteReposts: *deleteReposts,
 	}, nil
 }
 
@@ -162,11 +175,25 @@ func (c *Cleaner) Run(ctx context.Context) error {
 		}
 		cursor = *feed.Cursor
 	}
+
+	if c.config.DeleteReposts {
+		return c.processReposts(ctx)
+	}
 	return nil
 }
 
 func (c *Cleaner) processFeed(ctx context.Context, items []*bsky.FeedDefs_FeedViewPost) error {
 	for _, item := range items {
+		// Repost entries carry the ORIGINAL post in item.Post (someone else's,
+		// or your own when you reposted yourself) and the repost itself only in
+		// item.Reason. They are never a post record to delete here: your own
+		// originals also appear as their own entries, and repost records are
+		// handled by processReposts when -delete-reposts is set.
+		if item.Reason != nil {
+			c.stats.Skipped++
+			continue
+		}
+
 		// Extract createdAt from the record
 		var createdAt string
 		var text string
@@ -203,6 +230,71 @@ func (c *Cleaner) processFeed(ctx context.Context, items []*bsky.FeedDefs_FeedVi
 	return nil
 }
 
+// processReposts lists the repost records in your own repo and deletes those
+// created before the cutoff.
+//
+// WHY listRecords instead of the author feed: in getAuthorFeed a repost only
+// shows up as item.Reason (FeedDefs_ReasonRepost), whose Uri field is optional
+// (indigo api/bsky/feeddefs.go:202-208), and the feed's timestamps describe the
+// original post, not the repost. The repost record (app.bsky.feed.repost) has
+// its own createdAt (indigo api/bsky/feedrepost.go:16-21), so the repost's age
+// is when you reposted. Inference (not verified against a live account):
+// reposts whose subject was deleted or blocked are omitted from the feed but
+// still exist in the repo, so listRecords also catches those.
+func (c *Cleaner) processReposts(ctx context.Context) error {
+	repo := c.client.Auth.Did
+	cursor := ""
+	for {
+		out, err := atproto.RepoListRecords(ctx, c.client, repostCollection, cursor, 100, repo, false)
+		if err != nil {
+			return fmt.Errorf("list reposts: %w", err)
+		}
+		if len(out.Records) == 0 {
+			break
+		}
+
+		for _, r := range out.Records {
+			var rec *bsky.FeedRepost
+			if r.Value != nil {
+				rec, _ = r.Value.Val.(*bsky.FeedRepost)
+			}
+			if rec == nil {
+				log.Printf("skip non-repost record: %s", r.Uri)
+				c.stats.RepostsSkipped++
+				continue
+			}
+
+			ts, err := time.Parse(time.RFC3339, rec.CreatedAt)
+			if err != nil {
+				log.Printf("parse timestamp failed for %s: %v", r.Uri, err)
+				c.stats.RepostsSkipped++
+				continue
+			}
+
+			if !ts.Before(c.config.Cutoff) {
+				c.stats.RepostsSkipped++
+				continue
+			}
+
+			subject := ""
+			if rec.Subject != nil {
+				subject = rec.Subject.Uri
+			}
+			if err := c.deleteRepost(ctx, r.Uri, ts, subject); err != nil {
+				log.Printf("delete repost failed %s: %v", r.Uri, err)
+				continue
+			}
+			c.stats.RepostsDeleted++
+		}
+
+		if out.Cursor == nil || *out.Cursor == "" {
+			break
+		}
+		cursor = *out.Cursor
+	}
+	return nil
+}
+
 func (c *Cleaner) deletePost(ctx context.Context, uri string, timestamp time.Time, text string) error {
 	// Truncate text to 80 chars for display
 	preview := text
@@ -212,17 +304,19 @@ func (c *Cleaner) deletePost(ctx context.Context, uri string, timestamp time.Tim
 	// Replace newlines with spaces for cleaner output
 	preview = strings.ReplaceAll(preview, "\n", " ")
 
-	dateStr := timestamp.Format("2006-01-02")
+	return c.deleteRecord(ctx, uri, timestamp, postWebURL(uri), preview)
+}
 
-	// Convert at:// URI to https:// URL
-	// at://did:plc:xyz/app.bsky.feed.post/rkey -> https://bsky.app/profile/did:plc:xyz/post/rkey
-	parts := strings.Split(uri, "/")
-	var webURL string
-	if len(parts) == 5 {
-		did := strings.TrimPrefix(parts[2], "")
-		rkey := parts[4]
-		webURL = fmt.Sprintf("https://bsky.app/profile/%s/post/%s", did, rkey)
-	}
+// deleteRepost deletes one of your repost records. The link shown is the
+// reposted (subject) post, since a repost record has no page of its own.
+func (c *Cleaner) deleteRepost(ctx context.Context, uri string, timestamp time.Time, subjectURI string) error {
+	return c.deleteRecord(ctx, uri, timestamp, postWebURL(subjectURI), "(repost)")
+}
+
+// deleteRecord prints the record (or, in dry-run mode, only prints it) and
+// deletes it with rate limiting and bounded retries.
+func (c *Cleaner) deleteRecord(ctx context.Context, uri string, timestamp time.Time, webURL, preview string) error {
+	dateStr := timestamp.Format("2006-01-02")
 
 	// Use clickable OSC 8 links when running interactively, plain text otherwise
 	// (journald and other non-TTY consumers can't render escape sequences)
@@ -239,19 +333,16 @@ func (c *Cleaner) deletePost(ctx context.Context, uri string, timestamp time.Tim
 		return nil
 	}
 
+	repo, collection, rkey, err := parseATURI(uri)
+	if err != nil {
+		return err
+	}
+
 	if err := c.limiter.Wait(ctx); err != nil {
 		return err
 	}
 
-	// Parse URI: at://did:plc:xyz/app.bsky.feed.post/rkey
-	if len(parts) != 5 {
-		return fmt.Errorf("invalid URI format: %s", uri)
-	}
-	repo := strings.TrimPrefix(parts[2], "")
-	collection := parts[3]
-	rkey := parts[4]
-
-	err := retry.Do(
+	err = retry.Do(
 		func() error {
 			_, err := atproto.RepoDeleteRecord(ctx, c.client, &atproto.RepoDeleteRecord_Input{
 				Repo:       repo,
@@ -273,3 +364,22 @@ func (c *Cleaner) deletePost(ctx context.Context, uri string, timestamp time.Tim
 	return err
 }
 
+// parseATURI splits at://<repo>/<collection>/<rkey>.
+func parseATURI(uri string) (repo, collection, rkey string, err error) {
+	parts := strings.Split(uri, "/")
+	if len(parts) != 5 || parts[0] != "at:" || parts[1] != "" {
+		return "", "", "", fmt.Errorf("invalid URI format: %s", uri)
+	}
+	return parts[2], parts[3], parts[4], nil
+}
+
+// postWebURL converts a post's at:// URI to its bsky.app page:
+// at://did:plc:xyz/app.bsky.feed.post/rkey -> https://bsky.app/profile/did:plc:xyz/post/rkey
+// It returns "" for anything that is not a post URI.
+func postWebURL(uri string) string {
+	repo, collection, rkey, err := parseATURI(uri)
+	if err != nil || collection != postCollection {
+		return ""
+	}
+	return fmt.Sprintf("https://bsky.app/profile/%s/post/%s", repo, rkey)
+}
